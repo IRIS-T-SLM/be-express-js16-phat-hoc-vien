@@ -43,11 +43,12 @@ const upload = multer({
   },
 });
 
-// Xoá file đã ghi xuống đĩa khi request thất bại sau đó (ví dụ product không tồn tại)
+// Xoá file đã ghi xuống đĩa khi request thất bại sau đó (ví dụ product không tồn tại).
+// Dùng bản sync để file chắc chắn đã biến mất trước khi controller trả response.
 function removeUploaded(imageUrl) {
   if (typeof imageUrl !== 'string' || !imageUrl.startsWith('/uploads/')) return;
   const filePath = path.join(UPLOAD_DIR, path.basename(imageUrl));
-  fs.rm(filePath, { force: true }, () => {});
+  fs.rmSync(filePath, { force: true });
 }
 
 module.exports = { upload, UPLOAD_DIR, removeUploaded, MAX_SIZE };
