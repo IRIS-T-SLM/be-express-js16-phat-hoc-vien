@@ -5,7 +5,8 @@
     "start": "node server/server.js",
     "db": "node db.js",
     "check": "node kiem-tra.js && node kiem-tra-btvn.js",
-    "test": "node --test --test-concurrency=1 test/"
+    "test": "node --test --test-concurrency=1 test/",
+    "seed": "node seed.js"
   },
   "dependencies": {
     "cors": "^2.8.6",
