@@ -71,17 +71,39 @@ Multer ghi file xuống đĩa **trước** khi controller chạy, nên nếu con
 
 ### 3. `express.static`
 
-`app.use('/uploads', express.static(path.join(__dirname, 'uploads')))` → `GET /uploads/<file>.png` trả đúng bytes và `Content-Type: image/png` (static tự suy từ đuôi file). Không đòi token, vì thẻ `<img>` của trình duyệt không gửi được header `Authorization`.
+**Việc:** `GET /uploads/<tên file>` trả đúng file đã upload, ảnh png thì `Content-Type: image/png`. Đã làm: `app.use('/uploads', express.static(path.join(__dirname, 'uploads')))` trong `app.js` → bước 2 của `kiem-tra-btvn.js` PASS.
+
+Mấy điều đọc doc thấy đáng nhớ:
+
+- **Tên thư mục không nằm trong URL.** `express.static('uploads')` mount ở gốc thì file `uploads/a.png` được phục vụ tại `GET /a.png`. Muốn có tiền tố `/uploads/...` thì phải mount có prefix: `app.use('/uploads', express.static(...))` — đúng cái mình cần để `imageUrl` lưu trong DB là `/uploads/<file>`.
+- **Không tìm thấy file thì `express.static` KHÔNG trả 404**: nó gọi `next()` (fallthrough) để middleware sau xử lý. Nhờ vậy `GET /uploads/khong-co.png` rơi xuống `notFound` và trả JSON 404 của mình.
+- **Nên truyền đường dẫn tuyệt đối** `path.join(__dirname, 'uploads')`: đường dẫn tương đối được tính theo **thư mục chạy lệnh `node`**, chạy từ folder khác là trỏ sai ngay.
+- `Content-Type` do `serve-static` suy từ **đuôi file** (`.png` → `image/png`), nên tên file trên đĩa phải giữ đúng đuôi — đó là lý do Multer lưu file với đuôi suy từ MIME chứ không theo tên client gửi.
+- Không cần token vì trình duyệt tải ảnh bằng thẻ `<img src="...">` hoặc gõ thẳng URL, không gắn được header `Authorization`; nếu bắt token thì mọi ảnh trong trang FE sẽ 401.
 
 ### 4. CORS
 
-Dùng package `cors` với whitelist `http://localhost:5173` (đọc từ `CORS_ORIGIN`, cho phép nhiều origin cách nhau dấu phẩy):
+**`kiem-tra.js` gọi API không bị chặn. Vậy khi FE gọi sang server khác origin, ai chặn?**
 
-- Origin được phép → thêm `Access-Control-Allow-Origin` + `Vary: Origin`. Origin khác → **không** thêm header (server vẫn trả 200, trình duyệt tự chặn việc đọc response).
-- Preflight `OPTIONS` trả **204** kèm `Allow-Methods`, `Allow-Headers: authorization,content-type`.
-- Đặt **trước** `requireToken`: preflight không mang token, nếu để sau thì bị 401 và trình duyệt không bao giờ gửi POST thật.
+**Trình duyệt chặn, không phải server.** Server vẫn nhận request, vẫn xử lý, vẫn trả 200 — nhưng nếu response thiếu header `Access-Control-Allow-Origin` khớp với origin của trang, browser chặn **JavaScript đọc response** (và nếu preflight fail thì chặn luôn việc gửi request thật). `kiem-tra.js` chạy `fetch` của Node (undici) — Node **không thực thi CORS**, nên nó chẳng thấy chặn gì; curl/Postman cũng vậy. Vì thế CORS bảo vệ người dùng web, **không phải** cơ chế xác thực/phân quyền của API: muốn chặn thật thì phải tự kiểm tra origin và trả 403.
 
-_(Câu hỏi lý thuyết của phần 3 và 4: chờ phần đề còn thiếu — sẽ điền khi có đủ nội dung)_
+**Request `OPTIONS` (preflight) là gì, khi nào trình duyệt gửi nó trước request thật?**
+
+Là request "hỏi trước" do **browser tự gửi**, mang `Access-Control-Request-Method` và `Access-Control-Request-Headers` để xin phép dùng method/header đó; server trả lời bằng `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Allow-Origin` (package `cors` trả **204**). Browser chỉ gửi preflight khi request **không** phải "simple request":
+
+- method không thuộc `GET` / `HEAD` / `POST`;
+- có header không thuộc CORS-safelisted (ví dụ `Authorization`);
+- `Content-Type` không thuộc `application/x-www-form-urlencoded`, `multipart/form-data`, `text/plain`.
+
+Trong bài này: `POST /products` với `Authorization` + `Content-Type: application/json` → **có** preflight; upload ảnh multipart kèm `Authorization` cũng **có**. Đó là lý do middleware CORS phải đứng **trước** `requireToken`: preflight không mang token, nếu để sau thì nó bị 401 và browser không bao giờ gửi POST thật.
+
+**Option `origin` dạng chuỗi và dạng mảng khác nhau thế nào khi origin không được phép (vd `http://localhost:4000`) gọi tới?**
+
+- **Dạng chuỗi** `origin: 'http://localhost:5173'`: chỉ so đúng **một** giá trị với `req.headers.origin`. Không khớp → package **không set** header `Access-Control-Allow-Origin` nào; request **vẫn chạy tới route**, response vẫn `200`, chỉ browser chặn đọc.
+- **Dạng mảng** `origin: ['http://localhost:5173', /\.example\.com$/]`: duyệt từng phần tử (chuỗi hoặc RegExp), khớp phần tử nào thì **reflect chính origin của request** vào header; không khớp phần tử nào thì cũng không có header — **kết quả với `localhost:4000` y như dạng chuỗi**. Khác biệt nằm ở chỗ cho phép **nhiều** origin và cho phép RegExp, không phải ở cách từ chối.
+- Cả hai dạng đều **không chặn** request ở phía server. Ngoài ra `origin: '*'` trả header `*` cho mọi origin, nhưng `*` không dùng được cùng `credentials: true`.
+
+**Đã làm:** `app.use(cors({ origin: fn, methods: [...], allowedHeaders: ['authorization','content-type'] }))`, trong đó `fn` trả `true` khi origin nằm trong whitelist (`CORS_ORIGIN`, mặc định `http://localhost:5173`) **hoặc** khi request không có `Origin` (curl, `kiem-tra.js`), trả `false` cho origin khác → không có header. Đặt trước `requireToken` trong `app.js`.
 
 **Xong khi:** `node kiem-tra-btvn.js` → `PASS 9, FAIL 0.`
 
